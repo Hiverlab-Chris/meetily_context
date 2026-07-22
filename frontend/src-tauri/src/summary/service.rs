@@ -1,5 +1,6 @@
 use crate::database::repositories::{
-    meeting::MeetingsRepository, setting::SettingsRepository, summary::SummaryProcessesRepository,
+    context_doc::ContextDocsRepository, meeting::MeetingsRepository, setting::SettingsRepository,
+    summary::SummaryProcessesRepository,
 };
 use crate::summary::llm_client::LLMProvider;
 use crate::summary::language_detection::detect_summary_language;
@@ -189,10 +190,108 @@ fn extract_cached_english_markdown(
     }
 }
 
+/// Resolved LLM provider configuration (provider, credentials, endpoints),
+/// shared between summary generation and live meeting Q&A.
+#[derive(Debug, Clone)]
+pub struct ResolvedProviderConfig {
+    pub provider: LLMProvider,
+    pub api_key: String,
+    pub ollama_endpoint: Option<String>,
+    pub custom_openai_endpoint: Option<String>,
+    pub custom_openai_max_tokens: Option<u32>,
+    pub custom_openai_temperature: Option<f32>,
+    pub custom_openai_top_p: Option<f32>,
+}
+
 /// Summary service - handles all summary generation logic
 pub struct SummaryService;
 
 impl SummaryService {
+    /// Resolves provider, API key, and endpoint configuration from settings.
+    /// Ollama, BuiltInAI, and CustomOpenAI don't require the standard API key column.
+    pub async fn resolve_provider_config(
+        pool: &SqlitePool,
+        model_provider: &str,
+    ) -> Result<ResolvedProviderConfig, String> {
+        let provider = LLMProvider::from_str(model_provider)?;
+
+        let api_key = if provider == LLMProvider::Ollama
+            || provider == LLMProvider::BuiltInAI
+            || provider == LLMProvider::CustomOpenAI
+        {
+            String::new()
+        } else {
+            match SettingsRepository::get_api_key(pool, model_provider).await {
+                Ok(Some(key)) if !key.is_empty() => key,
+                Ok(None) | Ok(Some(_)) => {
+                    return Err(format!("API key not found for {}", model_provider));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Failed to retrieve API key for {}: {}",
+                        model_provider, e
+                    ));
+                }
+            }
+        };
+
+        let ollama_endpoint = if provider == LLMProvider::Ollama {
+            match SettingsRepository::get_model_config(pool).await {
+                Ok(Some(config)) => config.ollama_endpoint,
+                Ok(None) => None,
+                Err(e) => {
+                    info!("Failed to retrieve Ollama endpoint: {}, using default", e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let (custom_openai_endpoint, custom_openai_api_key, custom_openai_max_tokens, custom_openai_temperature, custom_openai_top_p) =
+            if provider == LLMProvider::CustomOpenAI {
+                match SettingsRepository::get_custom_openai_config(pool).await {
+                    Ok(Some(config)) => {
+                        info!("✓ Using custom OpenAI endpoint: {}", config.endpoint);
+                        (
+                            Some(config.endpoint),
+                            config.api_key,
+                            config.max_tokens.map(|t| t as u32),
+                            config.temperature,
+                            config.top_p,
+                        )
+                    }
+                    Ok(None) => {
+                        return Err(
+                            "Custom OpenAI provider selected but no configuration found".to_string()
+                        );
+                    }
+                    Err(e) => {
+                        return Err(format!("Failed to retrieve custom OpenAI config: {}", e));
+                    }
+                }
+            } else {
+                (None, None, None, None, None)
+            };
+
+        // For CustomOpenAI, use its API key (if any) instead of the empty string
+        let final_api_key = if provider == LLMProvider::CustomOpenAI {
+            custom_openai_api_key.unwrap_or_default()
+        } else {
+            api_key
+        };
+
+        Ok(ResolvedProviderConfig {
+            provider,
+            api_key: final_api_key,
+            ollama_endpoint,
+            custom_openai_endpoint,
+            custom_openai_max_tokens,
+            custom_openai_temperature,
+            custom_openai_top_p,
+        })
+    }
+
     /// Registers a new cancellation token for a meeting
     fn register_cancellation_token(meeting_id: &str) -> CancellationToken {
         let token = CancellationToken::new();
@@ -311,84 +410,21 @@ impl SummaryService {
         // Register cancellation token for this meeting
         let cancellation_token = Self::register_cancellation_token(&meeting_id);
 
-        // Parse provider
-        let provider = match LLMProvider::from_str(&model_provider) {
-            Ok(p) => p,
+        // Resolve provider, API key, and endpoint configuration
+        let resolved = match Self::resolve_provider_config(&pool, &model_provider).await {
+            Ok(r) => r,
             Err(e) => {
                 Self::update_process_failed(&pool, &meeting_id, &e).await;
                 return;
             }
         };
-
-        // Validate and setup api_key, Flexible for Ollama, BuiltInAI, and CustomOpenAI
-        let api_key = if provider == LLMProvider::Ollama || provider == LLMProvider::BuiltInAI || provider == LLMProvider::CustomOpenAI {
-            // These providers don't require API keys from the standard database column
-            String::new()
-        } else {
-            match SettingsRepository::get_api_key(&pool, &model_provider).await {
-                Ok(Some(key)) if !key.is_empty() => key,
-                Ok(None) | Ok(Some(_)) => {
-                    let err_msg = format!("API key not found for {}", &model_provider);
-                    Self::update_process_failed(&pool, &meeting_id, &err_msg).await;
-                    return;
-                }
-                Err(e) => {
-                    let err_msg = format!("Failed to retrieve API key for {}: {}", &model_provider, e);
-                    Self::update_process_failed(&pool, &meeting_id, &err_msg).await;
-                    return;
-                }
-            }
-        };
-
-        // Get Ollama endpoint if provider is Ollama
-        let ollama_endpoint = if provider == LLMProvider::Ollama {
-            match SettingsRepository::get_model_config(&pool).await {
-                Ok(Some(config)) => config.ollama_endpoint,
-                Ok(None) => None,
-                Err(e) => {
-                    info!("Failed to retrieve Ollama endpoint: {}, using default", e);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        // Get CustomOpenAI config if provider is CustomOpenAI
-        let (custom_openai_endpoint, custom_openai_api_key, custom_openai_max_tokens, custom_openai_temperature, custom_openai_top_p) =
-            if provider == LLMProvider::CustomOpenAI {
-                match SettingsRepository::get_custom_openai_config(&pool).await {
-                    Ok(Some(config)) => {
-                        info!("✓ Using custom OpenAI endpoint: {}", config.endpoint);
-                        (
-                            Some(config.endpoint),
-                            config.api_key,
-                            config.max_tokens.map(|t| t as u32),
-                            config.temperature,
-                            config.top_p,
-                        )
-                    }
-                    Ok(None) => {
-                        let err_msg = "Custom OpenAI provider selected but no configuration found";
-                        Self::update_process_failed(&pool, &meeting_id, err_msg).await;
-                        return;
-                    }
-                    Err(e) => {
-                        let err_msg = format!("Failed to retrieve custom OpenAI config: {}", e);
-                        Self::update_process_failed(&pool, &meeting_id, &err_msg).await;
-                        return;
-                    }
-                }
-            } else {
-                (None, None, None, None, None)
-            };
-
-        // For CustomOpenAI, use its API key (if any) instead of the empty string
-        let final_api_key = if provider == LLMProvider::CustomOpenAI {
-            custom_openai_api_key.unwrap_or_default()
-        } else {
-            api_key
-        };
+        let provider = resolved.provider;
+        let final_api_key = resolved.api_key;
+        let ollama_endpoint = resolved.ollama_endpoint;
+        let custom_openai_endpoint = resolved.custom_openai_endpoint;
+        let custom_openai_max_tokens = resolved.custom_openai_max_tokens;
+        let custom_openai_temperature = resolved.custom_openai_temperature;
+        let custom_openai_top_p = resolved.custom_openai_top_p;
 
         // Dynamically fetch context size based on provider and model
         let token_threshold = if provider == LLMProvider::Ollama {
@@ -462,9 +498,30 @@ impl SummaryService {
         };
         let template_fingerprint = template_cache_fingerprint(&template);
 
+        // Merge attached knowledge-base docs into the user context. Fetched fresh at
+        // generation time so regenerates always see the latest docs, and included in
+        // the cache fingerprint so doc edits invalidate cached summaries.
+        let kb_context = match ContextDocsRepository::build_context_text(&pool, &meeting_id).await {
+            Ok(context) => context,
+            Err(e) => {
+                warn!(
+                    "Failed to load context docs for meeting_id={}: {}. Proceeding without knowledge base context.",
+                    meeting_id, e
+                );
+                String::new()
+            }
+        };
+        let merged_context = if kb_context.is_empty() {
+            custom_prompt.clone()
+        } else if custom_prompt.trim().is_empty() {
+            kb_context
+        } else {
+            format!("{kb_context}\n\n{custom_prompt}")
+        };
+
         let cache_source = build_summary_cache_source(
             &text,
-            &custom_prompt,
+            &merged_context,
             &template_id,
             &template_fingerprint,
             token_threshold,
@@ -511,7 +568,7 @@ impl SummaryService {
             &model_name,
             &final_api_key,
             &text,
-            &custom_prompt,
+            &merged_context,
             &template_id,
             &template,
             token_threshold,

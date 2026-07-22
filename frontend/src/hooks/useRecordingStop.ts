@@ -12,6 +12,7 @@ import {
   applyPinnedSummaryLanguageToMeeting,
   detectAndCacheSummaryLanguage,
 } from '@/lib/summary-language-preferences';
+import { flushDraftDocsToMeeting } from '@/lib/contextDocDrafts';
 
 type SummaryStatus = 'idle' | 'processing' | 'summarizing' | 'regenerating' | 'completed' | 'error';
 
@@ -263,6 +264,20 @@ export function useRecordingStop(
           if (!meetingId) {
             console.error('No meeting_id in response:', responseData);
             throw new Error('No meeting ID received from save operation');
+          }
+
+          // Persist any draft context docs (created before/during recording)
+          // against the now-saved meeting so summary generation can use them
+          try {
+            const flushedCount = await flushDraftDocsToMeeting(meetingId);
+            if (flushedCount > 0) {
+              console.log(`✅ Attached ${flushedCount} context doc(s) to meeting ${meetingId}`);
+            }
+          } catch (error) {
+            console.warn('Failed to attach context docs to meeting:', error);
+            toast.warning('Could not attach context docs', {
+              description: 'The meeting was saved, but its context docs were not attached.',
+            });
           }
 
           let shouldDetectSummaryLanguage = false;

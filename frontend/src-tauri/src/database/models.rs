@@ -67,6 +67,17 @@ pub struct TranscriptChunk {
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct MeetingContextDoc {
+    pub id: String,
+    pub meeting_id: String,
+    pub title: String,
+    pub body: String,
+    pub source_type: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct Setting {
     pub id: String,
     pub provider: String,

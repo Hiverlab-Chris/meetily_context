@@ -8,6 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { TranscriptPanel } from '@/components/MeetingDetails/TranscriptPanel';
 import { SummaryPanel } from '@/components/MeetingDetails/SummaryPanel';
+import { ContextSidebar } from '@/components/MeetingContext/ContextSidebar';
 import { ModelConfig } from '@/components/ModelSettingsModal';
 
 // Custom hooks
@@ -227,6 +228,7 @@ export default function PageContent({
           isModelConfigLoading={false}
           onOpenModelSettings={handleRegisterModalOpen}
         />
+        <ContextSidebar meetingId={meeting.id} />
       </div>
     </motion.div>
   );

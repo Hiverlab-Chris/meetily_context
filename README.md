@@ -48,6 +48,30 @@ A privacy-first AI meeting assistant that captures, transcribes, and summarizes 
 
 ---
 
+## 🧠 About This Fork: Context-Aware Meetily
+
+This fork ([Hiverlab-Chris/meetily_context](https://github.com/Hiverlab-Chris/meetily_context)) extends Meetily with a **pre-meeting knowledge base and live in-meeting Q&A**, so transcripts and summaries align with your project's actual context.
+
+### Added features
+
+- **Meeting Context sidebar** — a collapsible panel (book icon, right edge) on both the recording screen and meeting details. Add context docs before or during a meeting: glossaries, team rosters, project background, agendas. Paste text or import `.txt`/`.md` files.
+- **Context-aware summaries** — attached docs are automatically injected into the summary prompt, so the AI uses the right names, terms, and background. Editing a doc invalidates the cached summary, so regenerating always reflects the latest context.
+- **Live Q&A ("Ask" tab)** — during an active recording, ask questions about what's being discussed. Answers stream in token-by-token and draw on the live transcript, your context docs, and the model's own general knowledge.
+- **Web search** — toggle the globe button in the Ask tab with an OpenRouter model selected to answer questions with live web results (uses OpenRouter's built-in `:online` search; local models cannot browse).
+
+### How it works
+
+- Docs created before a meeting is saved are held as local drafts and automatically attached to the meeting when the recording stops.
+- Docs are stored per-meeting in the local SQLite database (`meeting_context_docs` table) — nothing leaves your machine except the LLM calls you already configure.
+- Q&A only sends the most recent portion of the transcript per question, keeping answers fast even with local models (e.g. Qwen via Ollama).
+- Auto-update points at this fork (not upstream), so upstream releases won't overwrite these features.
+
+### Building on Windows (this fork)
+
+Requires the standard Meetily prerequisites plus LLVM/Clang (`winget install LLVM.LLVM`) and Visual Studio 2022 with CMake ≥ 3.21. Build the `llama-helper` sidecar first (`cargo build --release` in `/llama-helper`, copy the exe to `frontend/src-tauri/binaries/llama-helper-x86_64-pc-windows-msvc.exe`), then `npm run tauri:build:cpu` in `/frontend`.
+
+---
+
 <details>
 <summary>Table of Contents</summary>
 

@@ -148,73 +148,8 @@ pub async fn generate_summary(
         .map_err(|e| e.to_string());
     }
 
-    let (api_url, mut headers) = match provider {
-        LLMProvider::OpenAI => (
-            "https://api.openai.com/v1/chat/completions".to_string(),
-            header::HeaderMap::new(),
-        ),
-        LLMProvider::Groq => (
-            "https://api.groq.com/openai/v1/chat/completions".to_string(),
-            header::HeaderMap::new(),
-        ),
-        LLMProvider::OpenRouter => (
-            "https://openrouter.ai/api/v1/chat/completions".to_string(),
-            header::HeaderMap::new(),
-        ),
-        LLMProvider::Ollama => {
-            let host = ollama_endpoint
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "http://localhost:11434".to_string());
-            (
-                format!("{}/v1/chat/completions", host),
-                header::HeaderMap::new(),
-            )
-        }
-        LLMProvider::CustomOpenAI => {
-            let endpoint = custom_openai_endpoint
-                .ok_or_else(|| "Custom OpenAI endpoint not configured".to_string())?;
-            (
-                format!("{}/chat/completions", endpoint.trim_end_matches('/')),
-                header::HeaderMap::new(),
-            )
-        }
-        LLMProvider::Claude => {
-            let mut header_map = header::HeaderMap::new();
-            header_map.insert(
-                "x-api-key",
-                api_key
-                    .parse()
-                    .map_err(|_| "Invalid API key format".to_string())?,
-            );
-            header_map.insert(
-                "anthropic-version",
-                "2023-06-01"
-                    .parse()
-                    .map_err(|_| "Invalid anthropic version".to_string())?,
-            );
-            ("https://api.anthropic.com/v1/messages".to_string(), header_map)
-        }
-        LLMProvider::BuiltInAI => {
-            // This case is handled earlier with early returns
-            unreachable!("BuiltInAI is handled before this match statement")
-        }
-    };
-
-    // Add authorization header for non-Claude providers
-    if provider != &LLMProvider::Claude {
-        headers.insert(
-            header::AUTHORIZATION,
-            format!("Bearer {}", api_key)
-                .parse()
-                .map_err(|_| "Invalid authorization header".to_string())?,
-        );
-    }
-    headers.insert(
-        header::CONTENT_TYPE,
-        "application/json"
-            .parse()
-            .map_err(|_| "Invalid content type".to_string())?,
-    );
+    let (api_url, headers) =
+        build_chat_endpoint(provider, api_key, ollama_endpoint, custom_openai_endpoint)?;
 
     // Build request body based on provider
     let request_body = if provider != &LLMProvider::Claude {
@@ -330,6 +265,185 @@ pub async fn generate_summary(
             .trim();
         Ok(content.to_string())
     }
+}
+
+/// Builds the API URL and request headers for a chat-completions call.
+/// Shared by `generate_summary` and `stream_chat`.
+fn build_chat_endpoint(
+    provider: &LLMProvider,
+    api_key: &str,
+    ollama_endpoint: Option<&str>,
+    custom_openai_endpoint: Option<&str>,
+) -> Result<(String, header::HeaderMap), String> {
+    let (api_url, mut headers) = match provider {
+        LLMProvider::OpenAI => (
+            "https://api.openai.com/v1/chat/completions".to_string(),
+            header::HeaderMap::new(),
+        ),
+        LLMProvider::Groq => (
+            "https://api.groq.com/openai/v1/chat/completions".to_string(),
+            header::HeaderMap::new(),
+        ),
+        LLMProvider::OpenRouter => (
+            "https://openrouter.ai/api/v1/chat/completions".to_string(),
+            header::HeaderMap::new(),
+        ),
+        LLMProvider::Ollama => {
+            let host = ollama_endpoint
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "http://localhost:11434".to_string());
+            (
+                format!("{}/v1/chat/completions", host),
+                header::HeaderMap::new(),
+            )
+        }
+        LLMProvider::CustomOpenAI => {
+            let endpoint = custom_openai_endpoint
+                .ok_or_else(|| "Custom OpenAI endpoint not configured".to_string())?;
+            (
+                format!("{}/chat/completions", endpoint.trim_end_matches('/')),
+                header::HeaderMap::new(),
+            )
+        }
+        LLMProvider::Claude => {
+            let mut header_map = header::HeaderMap::new();
+            header_map.insert(
+                "x-api-key",
+                api_key
+                    .parse()
+                    .map_err(|_| "Invalid API key format".to_string())?,
+            );
+            header_map.insert(
+                "anthropic-version",
+                "2023-06-01"
+                    .parse()
+                    .map_err(|_| "Invalid anthropic version".to_string())?,
+            );
+            ("https://api.anthropic.com/v1/messages".to_string(), header_map)
+        }
+        LLMProvider::BuiltInAI => {
+            return Err("BuiltInAI does not use an HTTP chat endpoint".to_string());
+        }
+    };
+
+    // Add authorization header for non-Claude providers
+    if provider != &LLMProvider::Claude {
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", api_key)
+                .parse()
+                .map_err(|_| "Invalid authorization header".to_string())?,
+        );
+    }
+    headers.insert(
+        header::CONTENT_TYPE,
+        "application/json"
+            .parse()
+            .map_err(|_| "Invalid content type".to_string())?,
+    );
+
+    Ok((api_url, headers))
+}
+
+/// Streams a chat completion from an OpenAI-compatible provider, invoking
+/// `on_chunk` for each content delta as it arrives. Returns the full answer.
+///
+/// Claude and BuiltInAI are not supported here — callers should fall back to
+/// `generate_summary` for those providers.
+pub async fn stream_chat(
+    client: &Client,
+    provider: &LLMProvider,
+    model_name: &str,
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    ollama_endpoint: Option<&str>,
+    custom_openai_endpoint: Option<&str>,
+    mut on_chunk: impl FnMut(String),
+) -> Result<String, String> {
+    if provider == &LLMProvider::Claude || provider == &LLMProvider::BuiltInAI {
+        return Err(format!(
+            "stream_chat does not support {}; use generate_summary instead",
+            provider_name(provider)
+        ));
+    }
+
+    let (api_url, headers) =
+        build_chat_endpoint(provider, api_key, ollama_endpoint, custom_openai_endpoint)?;
+
+    let request_body = serde_json::json!({
+        "model": model_name,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt },
+        ],
+        "stream": true,
+    });
+
+    info!(
+        "🐞 LLM streaming request to {}: model={}",
+        provider_name(provider),
+        model_name
+    );
+
+    let response = client
+        .post(api_url)
+        .headers(headers)
+        .json(&request_body)
+        .timeout(REQUEST_TIMEOUT_DURATION)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "LLM request timed out".to_string()
+            } else {
+                format!("Failed to send request to LLM: {}", e)
+            }
+        })?;
+
+    if !response.status().is_success() {
+        let error_body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "Unknown error".to_string());
+        return Err(format!("LLM API request failed: {}", error_body));
+    }
+
+    use futures_util::StreamExt;
+    let mut stream = response.bytes_stream();
+    // SSE lines can be split across network chunks; buffer until newline
+    let mut line_buffer = String::new();
+    let mut full_answer = String::new();
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("Failed to read LLM stream: {}", e))?;
+        line_buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(newline_pos) = line_buffer.find('\n') {
+            let line = line_buffer[..newline_pos].trim().to_string();
+            line_buffer.drain(..=newline_pos);
+
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(data) else {
+                continue;
+            };
+            if let Some(delta) = json["choices"][0]["delta"]["content"].as_str() {
+                if !delta.is_empty() {
+                    full_answer.push_str(delta);
+                    on_chunk(delta.to_string());
+                }
+            }
+        }
+    }
+
+    Ok(full_answer.trim().to_string())
 }
 
 /// Helper function to get provider name for logging

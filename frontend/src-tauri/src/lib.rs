@@ -41,6 +41,7 @@ pub mod audio;
 pub mod config;
 pub mod console_utils;
 pub mod database;
+pub mod knowledge_base;
 pub mod notifications;
 pub mod ollama;
 pub mod onboarding;
@@ -667,6 +668,12 @@ pub fn run() {
             summary::commands::api_save_meeting_detected_summary_language,
             summary::commands::api_detect_transcript_summary_language,
             summary::commands::api_cancel_summary,
+            // Knowledge base commands
+            knowledge_base::commands::api_kb_create_doc,
+            knowledge_base::commands::api_kb_update_doc,
+            knowledge_base::commands::api_kb_delete_doc,
+            knowledge_base::commands::api_kb_list_docs,
+            knowledge_base::commands::api_ask_meeting_question,
             // Template commands
             summary::template_commands::api_list_templates,
             summary::template_commands::api_get_template_details,
