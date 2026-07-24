@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { BookOpen, ChevronRight, FileUp, Globe, Loader2, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { BookOpen, ChevronRight, FileUp, Globe, Loader2, Pencil, Plus, Send, Trash2, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useContextDocs, ContextDocView } from '@/hooks/knowledge-base/useContextDocs';
 import { useLiveQA } from '@/hooks/knowledge-base/useLiveQA';
+import { extractTextFromPdf } from '@/lib/pdfExtract';
 
 interface ContextSidebarProps {
   /** SQLite meeting id; null on the home page before the meeting is saved (docs kept as drafts). */
@@ -143,14 +144,41 @@ function DocsPanel({
     }
   };
 
-  const handleFileImport = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (file.size > 1024 * 1024) {
-      toast.warning('File too large', { description: 'Please import files under 1 MB.' });
+
+    const isPdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
+    const maxSize = isPdf ? 5 * 1024 * 1024 : 1024 * 1024;
+    if (file.size > maxSize) {
+      toast.warning('File too large', {
+        description: `Please import files under ${isPdf ? '5 MB' : '1 MB'}.`,
+      });
       return;
     }
+
+    if (isPdf) {
+      try {
+        const text = await extractTextFromPdf(file);
+        if (!text) {
+          toast.error('No text found in PDF', {
+            description: 'This PDF may be scanned/image-only, encrypted, or empty.',
+          });
+          return;
+        }
+        setEditingId('new');
+        setTitle(file.name.replace(/\.pdf$/i, ''));
+        setBody(text);
+      } catch (error) {
+        console.error('Failed to extract PDF text:', error);
+        toast.error('Failed to read PDF', {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       setEditingId('new');
@@ -173,7 +201,7 @@ function DocsPanel({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".txt,.md,.markdown,text/plain,text/markdown"
+          accept=".txt,.md,.markdown,.pdf,text/plain,text/markdown,application/pdf"
           className="hidden"
           onChange={handleFileImport}
         />
@@ -254,8 +282,18 @@ function DocsPanel({
 }
 
 function AskPanel() {
-  const { exchanges, streamingAnswer, isAsking, ask, clearExchanges, webSearch, setWebSearch } =
-    useLiveQA();
+  const {
+    exchanges,
+    streamingAnswer,
+    isAsking,
+    ask,
+    clearExchanges,
+    webSearch,
+    setWebSearch,
+    useFastMode,
+    setUseFastMode,
+    fastModeAvailable,
+  } = useLiveQA();
   const [question, setQuestion] = useState('');
   const [pendingQuestion, setPendingQuestion] = useState('');
 
@@ -312,6 +350,21 @@ function AskPanel() {
         )}
       </div>
       <div className="flex gap-2 border-t border-gray-100 p-3">
+        <Button
+          size="icon"
+          variant={useFastMode ? 'default' : 'outline'}
+          onClick={() => setUseFastMode(!useFastMode)}
+          disabled={!fastModeAvailable}
+          title={
+            fastModeAvailable
+              ? useFastMode
+                ? 'Fast mode on (using your dedicated Q&A model)'
+                : 'Use your dedicated fast Q&A model for this question'
+              : 'Set a fast Q&A model in Settings to enable this'
+          }
+        >
+          <Zap className="h-4 w-4" />
+        </Button>
         <Button
           size="icon"
           variant={webSearch ? 'default' : 'outline'}

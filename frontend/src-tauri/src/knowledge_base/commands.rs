@@ -1,3 +1,4 @@
+use super::cache::KB_CONTEXT_CACHE;
 use crate::database::models::MeetingContextDoc;
 use crate::database::repositories::context_doc::ContextDocsRepository;
 use crate::state::AppState;
@@ -8,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime};
 use uuid::Uuid;
+
+/// Upper bound on the knowledge-base context string sent to the LLM per Q&A
+/// question, mirroring the transcript char budget in useLiveQA.ts. Keeps
+/// prompts (and therefore latency) bounded even with a large knowledge base.
+const MAX_KB_CONTEXT_CHARS: usize = 6000;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AskQuestionResponse {
@@ -27,12 +33,15 @@ pub async fn api_kb_create_doc(
     let id = Uuid::new_v4().to_string();
     let source_type = source_type.unwrap_or_else(|| "manual".to_string());
 
-    ContextDocsRepository::create(pool, &id, &meeting_id, &title, &body, &source_type)
+    let doc = ContextDocsRepository::create(pool, &id, &meeting_id, &title, &body, &source_type)
         .await
         .map_err(|e| {
             log_error!("Failed to create context doc for {}: {}", meeting_id, e);
             e.to_string()
-        })
+        })?;
+
+    KB_CONTEXT_CACHE.invalidate(&meeting_id).await;
+    Ok(doc)
 }
 
 #[tauri::command]
@@ -46,7 +55,10 @@ pub async fn api_kb_update_doc(
     let pool = state.db_manager.pool();
 
     match ContextDocsRepository::update(pool, &id, &title, &body).await {
-        Ok(Some(doc)) => Ok(doc),
+        Ok(Some(doc)) => {
+            KB_CONTEXT_CACHE.invalidate(&doc.meeting_id).await;
+            Ok(doc)
+        }
         Ok(None) => Err("Context doc not found".to_string()),
         Err(e) => {
             log_error!("Failed to update context doc {}: {}", id, e);
@@ -63,8 +75,20 @@ pub async fn api_kb_delete_doc(
     log_info!("api_kb_delete_doc called for doc id: {}", id);
     let pool = state.db_manager.pool();
 
+    // Fetched up front since `delete` only reports success/failure, not the
+    // deleted row, and the cache needs to know which meeting to invalidate.
+    let meeting_id = ContextDocsRepository::get(pool, &id)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|doc| doc.meeting_id);
+
     match ContextDocsRepository::delete(pool, &id).await {
-        Ok(true) => Ok(()),
+        Ok(true) => {
+            if let Some(meeting_id) = meeting_id {
+                KB_CONTEXT_CACHE.invalidate(&meeting_id).await;
+            }
+            Ok(())
+        }
         Ok(false) => Err("Context doc not found".to_string()),
         Err(e) => {
             log_error!("Failed to delete context doc {}: {}", id, e);
@@ -115,7 +139,8 @@ pub async fn api_ask_meeting_question<R: Runtime>(
 
     // During a live recording the meeting row doesn't exist yet, so the frontend
     // passes its draft context docs via extra_context; saved meetings use the DB.
-    let mut kb_context = ContextDocsRepository::build_context_text(pool, &meeting_id)
+    let mut kb_context = KB_CONTEXT_CACHE
+        .get_or_build(pool, &meeting_id)
         .await
         .map_err(|e| e.to_string())?;
     if let Some(extra) = extra_context.filter(|e| !e.trim().is_empty()) {
@@ -124,6 +149,15 @@ pub async fn api_ask_meeting_question<R: Runtime>(
         } else {
             kb_context = format!("{kb_context}\n\n{extra}");
         }
+    }
+
+    if kb_context.len() > MAX_KB_CONTEXT_CHARS {
+        let mut idx = MAX_KB_CONTEXT_CHARS;
+        while idx > 0 && !kb_context.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        kb_context.truncate(idx);
+        kb_context.push_str("\n...[context truncated]");
     }
 
     let resolved = SummaryService::resolve_provider_config(pool, &model).await?;

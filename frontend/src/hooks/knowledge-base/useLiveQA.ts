@@ -40,11 +40,13 @@ function recentTranscriptText(transcripts: Transcript[]): string {
  */
 export function useLiveQA() {
   const { transcriptsRef, currentMeetingId } = useTranscripts();
-  const { modelConfig } = useConfig();
+  const { modelConfig, qaModelConfig } = useConfig();
   const [exchanges, setExchanges] = useState<QAExchange[]>([]);
   const [streamingAnswer, setStreamingAnswer] = useState<string | null>(null);
   const [isAsking, setIsAsking] = useState(false);
   const [webSearch, setWebSearch] = useState(false);
+  const [useFastMode, setUseFastMode] = useState(false);
+  const fastModeAvailable = qaModelConfig !== null;
 
   const ask = useCallback(
     async (question: string) => {
@@ -60,7 +62,9 @@ export function useLiveQA() {
         return;
       }
 
-      if (webSearch && modelConfig.provider !== 'openrouter') {
+      const activeModelConfig = useFastMode && qaModelConfig ? qaModelConfig : modelConfig;
+
+      if (webSearch && activeModelConfig.provider !== 'openrouter') {
         toast.info('Web search needs OpenRouter', {
           description:
             'Switch your model provider to OpenRouter in model settings to answer with live web results. Answering without web access.',
@@ -83,8 +87,8 @@ export function useLiveQA() {
           meetingId: currentMeetingId ?? '',
           question: trimmed,
           transcriptSoFar,
-          model: modelConfig.provider,
-          modelName: modelConfig.model,
+          model: activeModelConfig.provider,
+          modelName: activeModelConfig.model,
           extraContext: extraContext || null,
           webSearch,
           onChunk: channel,
@@ -101,10 +105,21 @@ export function useLiveQA() {
         setStreamingAnswer(null);
       }
     },
-    [isAsking, transcriptsRef, currentMeetingId, modelConfig, webSearch]
+    [isAsking, transcriptsRef, currentMeetingId, modelConfig, qaModelConfig, useFastMode, webSearch]
   );
 
   const clearExchanges = useCallback(() => setExchanges([]), []);
 
-  return { exchanges, streamingAnswer, isAsking, ask, clearExchanges, webSearch, setWebSearch };
+  return {
+    exchanges,
+    streamingAnswer,
+    isAsking,
+    ask,
+    clearExchanges,
+    webSearch,
+    setWebSearch,
+    useFastMode,
+    setUseFastMode,
+    fastModeAvailable,
+  };
 }

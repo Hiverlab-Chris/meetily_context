@@ -1,6 +1,6 @@
 {
     "name": "meetily",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "private": true,
     "main": "electron/main.js",
     "scripts": {
@@ -74,6 +74,7 @@
         "lodash": "^4.17.21",
         "lucide-react": "^0.469.0",
         "next": "^14.2.25",
+        "pdfjs-dist": "^6.1.200",
         "radix-ui": "^1.4.3",
         "react": "^18.2.0",
         "react-dom": "^18.2.0",

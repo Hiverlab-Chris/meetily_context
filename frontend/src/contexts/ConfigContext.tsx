@@ -51,6 +51,10 @@ interface ConfigContextType {
   transcriptModelConfig: TranscriptModelProps;
   setTranscriptModelConfig: (config: TranscriptModelProps | ((prev: TranscriptModelProps) => TranscriptModelProps)) => void;
 
+  // Optional dedicated fast/light model for live Q&A. Null = use modelConfig.
+  qaModelConfig: ModelConfig | null;
+  setQaModelConfig: (config: ModelConfig | null) => void;
+
   // Device configuration
   selectedDevices: SelectedDevices;
   setSelectedDevices: (devices: SelectedDevices) => void;
@@ -111,6 +115,32 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     model: 'parakeet-tdt-0.6b-v3-int8',
     apiKey: null
   });
+
+  // Optional dedicated fast/light model for live Q&A (localStorage only; null = use modelConfig)
+  const [qaModelConfig, setQaModelConfigState] = useState<ModelConfig | null>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('qaModelConfig');
+      if (saved) {
+        try {
+          return JSON.parse(saved) as ModelConfig;
+        } catch (error) {
+          console.error('[ConfigContext] Failed to parse saved qaModelConfig:', error);
+        }
+      }
+    }
+    return null;
+  });
+
+  const setQaModelConfig = useCallback((config: ModelConfig | null) => {
+    setQaModelConfigState(config);
+    if (typeof window !== 'undefined') {
+      if (config) {
+        localStorage.setItem('qaModelConfig', JSON.stringify(config));
+      } else {
+        localStorage.removeItem('qaModelConfig');
+      }
+    }
+  }, []);
 
   // Provider-specific API keys (loaded once at startup)
   // Note: Gemini omitted for now - add when UI support is added
@@ -491,6 +521,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     updateProviderApiKey,
     transcriptModelConfig,
     setTranscriptModelConfig,
+    qaModelConfig,
+    setQaModelConfig,
     selectedDevices,
     setSelectedDevices,
     selectedLanguage,
@@ -514,6 +546,8 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     providerApiKeys,
     updateProviderApiKey,
     transcriptModelConfig,
+    qaModelConfig,
+    setQaModelConfig,
     selectedDevices,
     selectedLanguage,
     handleSetSelectedLanguage,

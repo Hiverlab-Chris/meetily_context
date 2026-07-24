@@ -1,6 +1,5 @@
 use crate::database::repositories::{
-    context_doc::ContextDocsRepository, meeting::MeetingsRepository, setting::SettingsRepository,
-    summary::SummaryProcessesRepository,
+    meeting::MeetingsRepository, setting::SettingsRepository, summary::SummaryProcessesRepository,
 };
 use crate::summary::llm_client::LLMProvider;
 use crate::summary::language_detection::detect_summary_language;
@@ -501,7 +500,10 @@ impl SummaryService {
         // Merge attached knowledge-base docs into the user context. Fetched fresh at
         // generation time so regenerates always see the latest docs, and included in
         // the cache fingerprint so doc edits invalidate cached summaries.
-        let kb_context = match ContextDocsRepository::build_context_text(&pool, &meeting_id).await {
+        let kb_context = match crate::knowledge_base::cache::KB_CONTEXT_CACHE
+            .get_or_build(&pool, &meeting_id)
+            .await
+        {
             Ok(context) => context,
             Err(e) => {
                 warn!(
